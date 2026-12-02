@@ -1,0 +1,446 @@
+\documentclass[11pt,a4paper]{article}
+\usepackage[T1]{fontenc}
+\usepackage[utf8]{inputenc}
+\usepackage[french,english]{babel}
+\usepackage{lmodern,microtype}
+\usepackage{amsmath,amssymb,amsthm}
+\usepackage[dvipsnames]{xcolor}
+\usepackage{graphicx,booktabs,tikz}
+\usepackage[margin=2.5cm]{geometry}
+\usepackage[colorlinks=true,linkcolor=blue!50!black,citecolor=blue!50!black,urlcolor=blue!50!black]{hyperref}
+\usepackage[font=small,labelfont=bf]{caption}
+
+\newtheorem{theorem}{Theorem}
+\newtheorem{proposition}{Proposition}
+\newtheorem{lemma}{Lemma}
+\newtheorem{corollary}{Corollary}
+\theoremstyle{definition}
+\newtheorem{conjecture}{Conjecture}
+\newtheorem{observation}{Observation}
+\newtheorem{remark}{Remark}
+\newcommand{\id}{\mathrm{id}}
+\newenvironment{unsure}{\color{orange}}{}
+
+\title{Pancake sorting:\\ exploring the flip graph with breadth-first search,\\ breakpoints and bounded search}
+\author{Lyna Ouali\\[2pt]\small Initiation to research -- individual dissertation (DM9)}
+\date{2 December 2026}
+
+% Stack of pancakes: \pancakestack{x offset}{comma-separated sizes, top first}
+\newcommand{\pancakestack}[2]{%
+  \foreach \s [count=\i from 0] in {#2} {%
+    \fill[rounded corners=3pt, orange!55!brown!60] (#1-\s*0.2,-\i*0.36) rectangle (#1+\s*0.2,-\i*0.36-0.3);
+    \node at (#1,-\i*0.36-0.15) {\scriptsize\s};
+  }}
+
+\begin{document}
+\maketitle
+
+\begin{abstract}
+A stack of $n$ pancakes of different sizes can be sorted by repeatedly sliding a spatula under the stack and flipping everything above it. How many flips are needed in the worst case? This question, posed in 1975, is still open. I study it through its graph: the pancake graph $P_n$ whose vertices are the $n!$ stacks. I implemented a breadth-first search (BFS) that computes all distances up to $n=11$, an IDA* search guided by the breakpoint heuristic, and the corresponding programs for burnt pancakes. I prove several exact statements suggested by the experiments, among them the sizes of the first levels of $P_n$, the exact number $(n-2)(5n-9)/2$ of stacks with two breakpoints, and a bound explaining why IDA* depends on the gap between the distance and the number of breakpoints rather than on $n!$. I also report one conjecture that survives all computations ($n\le 11$) and one that I refuted at $n=9$.
+\end{abstract}
+
+\noindent\textcolor{orange}{\emph{Passages in orange: parts whose proofs I have not fully understood yet (Cayley graph proposition, breakpoint lemma, proofs of $|L_3|$, of the two-breakpoint count and its corollary, of the IDA* node bound, the maximal-gap conjecture, and the burnt-level formula).}}
+
+
+\section{Introduction}\label{sec:intro}
+
+\paragraph{The problem.} A waiter has a stack of $n$ pancakes of pairwise distinct sizes. With a spatula he can slide under the $k$-th pancake from the top and flip the whole sub-stack above it (Figure~\ref{fig:flip}). He wants the smallest pancake on top and the largest at the bottom, using as few flips as possible. Formally, a stack is a permutation $\pi=(\pi_1,\dots,\pi_n)$ of $\{1,\dots,n\}$ with $\pi_1$ at the top, and the flip $f_k$ ($2\le k\le n$) maps $\pi$ to $(\pi_k,\pi_{k-1},\dots,\pi_1,\pi_{k+1},\dots,\pi_n)$. Let $d(\pi)$ be the minimum number of flips sorting $\pi$, and
+\[
+P_n=\max_{\pi\in S_n} d(\pi)
+\]
+the \emph{$n$-th pancake number}: the number of flips that suffice, and are sometimes necessary, to sort any stack of $n$ pancakes.
+
+\begin{figure}[ht]
+\centering
+\begin{tikzpicture}[>=stealth]
+  \pancakestack{0}{3,1,4,2}
+  \draw[thick,blue!60!black] (-1.1,-1.07) -- (1.2,-1.07);
+  \node[blue!60!black,anchor=west] at (1.25,-1.07) {\scriptsize spatula};
+  \draw[->,thick] (2.5,-0.7) -- node[above]{$f_3$} (3.9,-0.7);
+  \pancakestack{5.5}{4,1,3,2}
+  \node at (0,-1.75) {\small $\pi=(3,1,4,2)$};
+  \node at (5.5,-1.75) {\small $f_3(\pi)=(4,1,3,2)$};
+\end{tikzpicture}
+\caption{A flip: the three top pancakes are reversed; the pancake below the spatula is untouched.}\label{fig:flip}
+\end{figure}
+
+\paragraph{History.} The problem was published in 1975 in the \emph{American Mathematical Monthly} by the geometer Jacob E.~Goodman under the pseudonym ``Harry Dweighter'', a pun on \emph{harried waiter}~\cite{dweighter1975}. The first substantial results are due to Gates and Papadimitriou in 1979~\cite{gates1979}: the first author is William H.~Gates, later co-founder of Microsoft. They showed that $P_n\le (5n+5)/3$ and that $P_n\ge 17n/16$ for infinitely many $n$. These bounds were improved to $15n/14\le P_n\le 18n/11+O(1)$ by Heydari and Sudborough~\cite{heydari1997} and Chitturi et al.~\cite{chitturi2009}, but no closed formula for $P_n$ is known: only the values for small $n$, obtained by exhaustive search, are exact (OEIS A058986~\cite{oeis-A058986}). Deciding whether a given stack can be sorted in at most $k$ flips is NP-complete, a question that stayed open for more than three decades before Bulteau, Fertin and Rusu answered it~\cite{bulteau2015}. A natural variant, introduced by Gates and Papadimitriou and studied by Cohen and Blum~\cite{cohenblum1995}, gives each pancake a burnt side that must end face down.
+
+\paragraph{The graph viewpoint.} The \emph{pancake graph} $P_n$ has the $n!$ stacks as vertices, and $\pi$ is joined to $f_k(\pi)$ for $2\le k\le n$. Since $f_k\circ f_k=\id$, it is an undirected $(n-1)$-regular graph, and $d(\pi)$ is the distance from $\pi$ to the identity stack $\id=(1,\dots,n)$, so $P_n$ is its eccentricity. Figure~\ref{fig:graphs} shows $P_3$ (a hexagon) and $P_4$. This graph was also proposed as an interconnection network for parallel computers~\cite{akers1989}, which explains why its cycles, diameter and fault tolerance are studied outside of puzzle mathematics.
+
+\begin{figure}[ht]
+\centering
+\includegraphics[width=0.95\textwidth]{figures/pancake_graphs.pdf}
+\caption{The pancake graphs $P_3$ and $P_4$. The identity is the yellow vertex; edges are coloured by the flip. In $P_4$ each of the four hexagons is a copy of $P_3$ (fixed bottom pancake), joined by the red $f_4$ edges. The layout of $P_4$ is computed by a force-directed algorithm.}\label{fig:graphs}
+\end{figure}
+
+\paragraph{Contributions of this dissertation.} I computed the pancake numbers up to $n=11$ and the burnt pancake numbers up to $n=8$ with my own programs, and I checked them against the literature (Section~\ref{sec:algo}). Guided by these computations, I prove in Section~\ref{sec:results}:
+\begin{itemize}
+  \item the exact sizes of the levels $L_1$, $L_2$ and $L_3$ of $P_n$ (using the girth of $P_n$ for $L_3$);
+  \item the exact number $(n-2)(5n-9)/2$ of stacks with exactly two breakpoints, and consequences for their distances;
+  \item a bound on the number of nodes explored by IDA* that depends on the gap $g=d-b$ between distance and breakpoint count, and not on $n!$.
+\end{itemize}
+I also state a conjecture on the maximal gap (verified for $3\le n\le 11$), show that a plausible-looking conjecture is false at $n=9$, and discuss the burnt variant where an apparent pattern ($P'_n=2n$) breaks at $n=8$.
+
+\section{State of the art}\label{sec:sota}
+
+This section recalls known results with their proofs: the correctness and cost of BFS on the pancake graph (Theorems~\ref{thm:bfs} and \ref{thm:cost}), the elementary upper bound $P_n\le 2n-3$ (Theorem~\ref{thm:2n3}), the breakpoint lower bound (Proposition~\ref{prop:bd}) and the optimality of IDA* (Theorem~\ref{thm:ida}). Deeper results (asymptotic bounds, hardness) are only quoted.
+
+\subsection{The pancake graph is vertex-transitive}
+
+A stack is a bijection $\pi:\{1,\dots,n\}\to\{1,\dots,n\}$, $i\mapsto \pi_i$. Let $\rho_k\in S_n$ reverse the first $k$ positions ($\rho_k(i)=k+1-i$ for $i\le k$, and $\rho_k(i)=i$ otherwise). Then $f_k(\pi)=\pi\circ\rho_k$.
+
+\begin{unsure}
+\begin{proposition}\label{prop:cayley}
+$P_n$ is a Cayley graph of $S_n$, hence vertex-transitive. In particular $d(\pi)$ is the distance between any two stacks $\sigma,\sigma'$ with $\sigma^{-1}\circ\sigma'=\pi$, and all vertices have the same eccentricity $P_n$.
+\end{proposition}
+\begin{proof}
+For $\tau\in S_n$ let $L_\tau(\pi)=\tau\circ\pi$. Then $L_\tau(f_k(\pi))=\tau\circ\pi\circ\rho_k=f_k(L_\tau(\pi))$, so $L_\tau$ maps edges to edges and is an automorphism of $P_n$ (its inverse is $L_{\tau^{-1}}$). It sends $\id$ to $\tau$, hence the graph is vertex-transitive. Moreover $L_{\sigma^{-1}}$ maps $\sigma$ to $\id$ and $\sigma'$ to $\sigma^{-1}\sigma'$, so $\mathrm{dist}(\sigma,\sigma')=d(\sigma^{-1}\sigma')$. The eccentricity of $\sigma$ is $\max_{\sigma'}d(\sigma^{-1}\sigma')=P_n$.
+\end{proof}
+\end{unsure}
+This justifies running a single search from the identity: it gives the distance of every stack, and it shows that sorting a stack into \emph{any} target order costs at most $P_n$ flips.
+
+\subsection{Breadth-first search computes all pancake numbers}
+
+Let $G$ be a finite undirected graph, $s$ a vertex and $L_k=\{v : \mathrm{dist}(s,v)=k\}$ the $k$-th level.
+
+\begin{lemma}[levels of a BFS]\label{thm:bfs}
+A BFS from $s$ (FIFO queue, marking a vertex when first discovered with its parent's mark plus one) marks every $v\in L_k$ with $k$, and visits the levels in the order $L_0,L_1,L_2,\dots$.
+\end{lemma}
+\begin{proof}
+By induction on $k$ we show: when all vertices of $L_{k-1}$ have left the queue, all vertices of $L_k$ have entered it with mark $k$, and no other vertex. For $k=0$ this is the initialisation. Assume it for $k-1$. A vertex $v\in L_k$ has a neighbour $u\in L_{k-1}$ (the penultimate vertex of a shortest path), so $v$ is discovered at the latest when $u$ is processed, with mark $k$ if it was not already discovered. It was not discovered earlier: that would give it a mark $\le k-1$, but marks are lengths of real paths and so are at least $\mathrm{dist}(s,v)=k$. Conversely, a vertex discovered from $L_{k-1}$ is at distance $\le k$ and is not in $L_{\le k-1}$ (already marked), so it lies in $L_k$. Since the queue is FIFO, levels leave in increasing order.
+\end{proof}
+
+\begin{theorem}[cost of BFS on $P_n$]\label{thm:cost}
+A BFS from the identity computes $d(\pi)$ for all $\pi\in S_n$ in time $O(n^2\cdot n!)$ and space $O(n!)$ (counted in stored stacks).
+\end{theorem}
+\begin{proof}
+There are $n!$ vertices of degree $n-1$. Each enters the queue at most once and is processed once. Processing examines $n-1$ neighbours; each is built in $O(n)$ (copy and reversal of a prefix) and looked up in the table of distances in $O(n)$ with hashing of tuples (or $O(1)$ with a Lehmer rank). The total time is $O(n!\cdot n\cdot n)$. The table of distances has one entry per stack. Correctness is Lemma~\ref{thm:bfs}.
+\end{proof}
+
+In practice the factorial growth is the obstacle: $10!=3\,628\,800$ is easily handled, but $13!\approx6.2\cdot10^{9}$ states need a compact representation (Lehmer rank, one byte per state) and more memory than a laptop provides. Computed pancake numbers (OEIS A058986~\cite{oeis-A058986}, also~\cite{wiki-sorting,wiki-graph}) are
+\[
+\begin{array}{c|ccccccccccccccccc}
+n&1&2&3&4&5&6&7&8&9&10&11&12&13&14&15&16&17\\\hline
+P_n&0&1&3&4&5&7&8&9&10&11&13&14&15&16&17&18&19
+\end{array}
+\]
+and the number of stacks at distance exactly $P_n$ is $1,1,3,20,2,35,455,5804,73232,6$ for $n=3,\dots,11$ (A067607~\cite{oeis-A067607}). Section~\ref{sec:algo} reproduces all these values up to $n=11$.
+
+\subsection{Elementary bounds}
+
+\begin{theorem}[trivial upper bound]\label{thm:2n3}
+For every $n\ge2$, $P_n\le 2n-3$.
+\end{theorem}
+\begin{proof}
+Induction on $n$. For $n=2$ one flip suffices, and $1=2\cdot2-3$. Let $n\ge3$ and $\pi\in S_n$. If the largest pancake $n$ is already at the bottom, we sort the $n-1$ others. Otherwise let $k$ be its position: if $k\ge 2$, the flip $f_k$ brings it to the top; then $f_n$ sends it to the bottom (if $k=1$, the flip $f_n$ alone suffices). So at most two flips put $n$ in last position. The remaining $n-1$ pancakes are sorted with at most $P_{n-1}$ flips, since flips of prefixes of length $\le n-1$ do not touch the last pancake. Hence $P_n\le 2+P_{n-1}\le 2+2(n-1)-3=2n-3$.
+\end{proof}
+The bound is tight for $n=2,3$ and then becomes very pessimistic ($P_9=10$ whereas $2n-3=15$).
+
+\medskip
+For lower bounds one uses \emph{breakpoints}. Extend a stack by $\pi_{n+1}=n+1$. A position $i\in\{1,\dots,n\}$ is a \emph{breakpoint} if $|\pi_i-\pi_{i+1}|\ne1$, and $b(\pi)$ denotes their number. The sorted stack has $b=0$.
+
+\begin{unsure}
+\begin{lemma}\label{lem:lip}
+For every stack $\sigma$ and every $k$, $|b(f_k(\sigma))-b(\sigma)|\le1$. Moreover, at most two flips $f_k$ decrease $b$.
+\end{lemma}
+\begin{proof}
+A flip preserves the pairs of adjacent pancakes inside the reversed prefix (their order changes, but $|\sigma_i-\sigma_{i+1}|$ does not) and those after the prefix. Only the pair $(\sigma_k,\sigma_{k+1})$ is replaced by $(\sigma_1,\sigma_{k+1})$, hence $b$ changes by at most $1$. For $b$ to decrease, the new pair must not be a breakpoint, i.e. $|\sigma_1-\sigma_{k+1}|=1$, so $\sigma_{k+1}\in\{\sigma_1-1,\sigma_1+1\}$. Each value occupies a single position, so there are at most two such $k$.
+\end{proof}
+\end{unsure}
+
+\begin{proposition}[breakpoint bound]\label{prop:bd}
+For every $\pi\in S_n$, $d(\pi)\ge b(\pi)$.
+\end{proposition}
+\begin{proof}
+The sorted stack has no breakpoint and, by Lemma~\ref{lem:lip}, each flip lowers $b$ by at most one. At least $b(\pi)$ flips are needed to reach $b=0$.
+\end{proof}
+This bound is not tight in general: $(3,1,2)$ and $(1,3,2)$ both have two breakpoints but need two and three flips respectively. The heuristic $h=b$ is \emph{admissible} (it never overestimates the remaining distance), which is the property required by the search algorithm below.
+
+\subsection{IDA* and optimality}
+
+IDA* (iterative-deepening A*, Korf~\cite{korf1985}) searches in depth-first order with a threshold $T$: a node $\sigma$ reached after $t$ flips is expanded only if $t+h(\sigma)\le T$. Starting from $T=h(\pi_0)$, the threshold is increased by one after each failed search.
+
+\begin{theorem}[optimality of IDA*]\label{thm:ida}
+With the admissible heuristic $h=b$, IDA* returns a sorting sequence of minimum length, and the first successful threshold is $d(\pi_0)$.
+\end{theorem}
+\begin{proof}
+Let $D=d(\pi_0)$. If IDA* reaches $\id$ (where $b=0$) at threshold $T$ after $t$ flips, then $t\le T$, and $t\ge D$ since this is a path from $\pi_0$ to $\id$. So no threshold $T<D$ succeeds. Let $\sigma_0=\pi_0,\dots,\sigma_D=\id$ be a shortest path. Then $d(\sigma_t)=D-t$, so by Proposition~\ref{prop:bd} $t+b(\sigma_t)\le t+d(\sigma_t)=D$: with $T=D$ no node of this path is pruned and IDA* finds it. The first successful threshold is therefore $D$ and the returned sequence has length $D$.
+\end{proof}
+
+\subsection{Asymptotic results and related problems (quoted)}
+Gates and Papadimitriou proved $17n/16\le P_n\le(5n+5)/3$~\cite{gates1979}; the lower bound became $15n/14$~\cite{heydari1997} and the upper bound $18n/11+O(1)$~\cite{chitturi2009}. Sorting a stack optimally is NP-hard~\cite{bulteau2015}, while a polynomial $2$-approximation exists~\cite{fischer2005}. For burnt pancakes, with $P'_n$ the maximum number of flips over signed stacks, Gates and Papadimitriou showed $\tfrac32n-1\le P'_n\le 2n+3$~\cite{gates1979,jager2026}, and the exact values are known for small $n$: $P'_n=1,4,6,8,10,12,14,15,17,18,19,21$ for $n=1,\dots,12$ (OEIS A078941~\cite{oeis-A078941}). The girth of $P_n$ is $6$ for $n\ge3$~\cite{kanevsky1995,compeau2011}, and the girth of the burnt pancake graph is $8$~\cite{compeau2011}; I use these two facts in Section~\ref{sec:results}.
+
+\section{My algorithmic approach}\label{sec:algo}
+
+The code is available at \href{https://github.com/TODO-your-username/TODO-your-repository}{\texttt{github.com/TODO-your-username/TODO-your-repository}} (folder \texttt{code/}). No listing is reproduced here; I explain what each program does and why it is correct.
+
+\subsection{Representation and BFS}
+
+A stack is stored as a Python tuple of integers, which is immutable and hashable, so it can be a key of a dictionary mapping each stack to its distance. The neighbours of a stack $u$ are generated by slicing: $f_k(u)$ is the reversed slice $u[:k]$ followed by $u[k:]$. The search uses a FIFO queue (\texttt{collections.deque}), starts from the identity, and discovers each stack once.
+
+\emph{Why it works.} The dictionary plays the role of the ``marks'' of Lemma~\ref{thm:bfs}: a stack receives its distance when first discovered, which by the lemma equals its true distance. Because $f_k$ is an involution, the graph is undirected and the distance computed from $\id$ to $\pi$ is also the number of flips needed to sort $\pi$. The program checks three things for each $n$: that all $n!$ stacks are reached (connectedness), that the maximal distance equals the known pancake number, and that $d\ge b$ everywhere (Proposition~\ref{prop:bd}).
+
+\emph{Cost.} Theorem~\ref{thm:cost} predicts $O(n^2\,n!)$ time and $O(n!)$ memory. Measurements on a single run give $0.1$~s ($n=8$), $1.8$~s ($n=9$) and $30.5$~s ($n=10$) in pure Python, with a resident memory peak of $627$~MB for $n=10$, i.e.\ about $170$ bytes per stack. The time ratio between consecutive sizes ($\approx18$, $\approx17$) is larger than the $\approx11$--$12$ predicted by the formula; I attribute it to cache and hash-table effects but did not measure it. Going beyond $n=10$ in Python would need about $7$~GB for $n=11$, which is why I wrote a second implementation in C (Section~\ref{sec:c}).
+
+\subsection{Breakpoints and the question ``does $b$ determine $d$?''}
+
+The breakpoints of a stack are counted exactly as defined in Section~\ref{sec:sota}, with the fictitious pancake $n+1$ appended for the count only. For each $n\le 6$ (later $n\le 10$) a program computes $b(\pi)$ and $d(\pi)$ for \emph{every} stack from one BFS and groups the stacks by $b$. The answer to the research question is already visible at $n=3$: $(3,1,2)$ and $(1,3,2)$ both have $b=2$ but $d=2$ and $d=3$. The same program produces the gap table of Section~\ref{sec:results}.
+
+\subsection{IDA* with the breakpoint heuristic}
+
+The IDA* program follows Theorem~\ref{thm:ida}: a recursive depth-first search with threshold $T$, initial value $b(\pi_0)$, increased by one when the search fails. It additionally refuses to apply the flip that undoes the previous one. This pruning is safe, because $f_k\circ f_k=\id$ and a shortest path never contains two identical consecutive flips; it does not affect optimality. The program returns the distance, and the number of explored nodes, which is the quantity I benchmark.
+
+\emph{Validation.} IDA* was compared with the BFS on $200$ random stacks of size $7$ (no disagreement). For this dissertation I extended the test: for $n=5,6,7$, IDA* returns the same distance as the BFS on \emph{all} $120$, $720$ and $5\,040$ stacks. On random stacks, $30$ per size, the mean number of explored nodes is $315$, $918$, $2\,047$, $3\,429$ and $7\,374$ for $n=10,12,14,16,18$ (Figure~\ref{fig:ida}), whereas the BFS must visit all $n!$ stacks. This comparison must be read with care: the BFS solves \emph{all} stacks at once, IDA* only one, and random stacks have a small gap $d-b$ (Section~\ref{sec:results}).
+
+\begin{figure}[ht]
+\centering
+\includegraphics[width=0.62\textwidth]{figures/ida_vs_bfs.pdf}
+\caption{Mean number of nodes explored by IDA* with $h=b$ (30 random stacks per size) compared with $n!$, on a logarithmic scale. Data: my benchmark file \texttt{resultats\_ida.txt}.}\label{fig:ida}
+\end{figure}
+
+\subsection{A greedy algorithm and its failure}
+
+A natural algorithm repeatedly applies the flip that minimises the number of breakpoints. My first version, which breaks ties by taking the smallest $k$, looped forever on many stacks ($225\,579$ of the $362\,880$ stacks of size $9$) by replaying the same flip. The corrected version forbids replaying the previous flip and stops after $3n$ steps; no failure was observed for $n\le 9$, but termination is not proved. Compared with the optimal distance, the greedy algorithm is poor: its worst ratio grows with $n$ ($1.67$ at $n=4$, $3.0$ at $n=9$) and it is optimal on only $21\%$ of the non-trivial stacks at $n=9$. It is therefore not an approximation algorithm with ratio below $2$, in contrast with the polynomial $2$-approximation known in the literature~\cite{fischer2005}.
+
+\subsection{Burnt pancakes and the C extension}\label{sec:c}
+
+For burnt pancakes a state is a \emph{signed} permutation ($2^n n!$ states): a flip of length $k$ ($1\le k\le n$, here the prefix of length $1$ is allowed since it changes a sign) reverses the order of the first $k$ pancakes \emph{and} changes their signs. The BFS is the same, from the identity with all signs positive, and gives the diameters for $n\le7$.
+
+For this dissertation I added two C programs that follow the same algorithm. A state is encoded as an integer, namely the Lehmer rank of the permutation (and the sign mask for burnt stacks), so the table of distances is one byte per state: $n!$ bytes for $n=11$ ($\approx 40$~MB) and $2^n n!$ bytes for burnt pancakes with $n=8$ ($\approx 10$~MB). They also record the histogram of $(d,b)$, which gives in one pass the level sizes, the gap distribution and the number of stacks with $b$ breakpoints. They are validated by comparison with Python up to $n=10$ (identical level sizes and gap histograms) and with OEIS (pancake numbers and the number of extremal stacks up to $n=11$, burnt numbers up to $n=8$).
+
+\subsection{Snapshots of the programs' output}
+
+The C program for $n=11$ ($79$~s) prints the following (lines shortened by me):
+\begin{verbatim}
+n=11 reached=39916800/39916800 diameter=13
+levels: 1 10 90 809 6429 43891 252737 1174766 4126515 9981073
+        14250471 9123648 956354 6
+gap histogram: g0=17928805 g1=19747557 g2=2179254 g3=60296
+               g4=880 g5=8
+b histogram:  b0=1 b1=10 b2=207 b3=2520 b4=24642 ...
+\end{verbatim}
+\emph{Comments.} ``Reached'' equals $11!$: $P_{11}$ is connected. The diameter is $13$ (a jump of $2$, as for $n=6$) and the last level has exactly $6$ stacks, as in OEIS. The first levels are $10,90,809=10\cdot9^2-1$. The gap histogram shows that the maximal gap is $5=\lfloor 10/2\rfloor$ (Conjecture~\ref{conj:gap}); $b1=10=n-1$ and $b2=207=(n-2)(5n-9)/2$ are the values proved in Section~\ref{sec:results}. The verification script prints, for the refuted conjecture of Section~\ref{sec:results}:
+\begin{verbatim}
+n=9 : stacks with no optimal flip that keeps b from rising : 3
+    (1, 9, 7, 8, 5, 6, 3, 2, 4) b = 6 d = 8
+    (8, 9, 2, 1, 4, 3, 6, 7, 5) b = 5 d = 7
+    (8, 9, 5, 6, 3, 4, 1, 7, 2) b = 6 d = 8
+\end{verbatim}
+
+\section{My results}\label{sec:results}
+
+All statements marked \emph{observation} or \emph{conjecture} are supported only by exhaustive computation for $n\le11$ (or as stated) and are not proved. The programs of Section~\ref{sec:algo} check every proved formula below for small $n$.
+
+\subsection{The first levels of the pancake graph}
+
+Let $L_j$ be the set of stacks at distance $j$ from $\id$.
+
+\begin{theorem}\label{thm:L12}
+For every $n\ge3$, $|L_1|=n-1$ and $|L_2|=(n-1)(n-2)$.
+\end{theorem}
+\begin{proof}
+For $2\le c\le n$, $f_c(\id)=(c,c-1,\dots,1,c+1,\dots,n)$: these $n-1$ stacks have distinct first entries and differ from $\id$, so $|L_1|=n-1$.
+
+A stack of $L_2$ is $\pi=f_b(f_a(\id))$ with $a\ne b$ ($a=b$ gives $\id$); there are $(n-1)(n-2)$ pairs $(a,b)$. Explicitly, with $f_a(\id)=(a,a-1,\dots,1,a+1,\dots,n)$:
+\begin{itemize}
+  \item if $b<a$: $\pi=(a-b+1,\dots,a,\;a-b,\dots,1,\;a+1,\dots,n)$. Then $\pi_2=\pi_1+1$, the first descent of $\pi$ (first $i$ with $\pi_{i+1}<\pi_i$) is at $i=b$ and $\pi_b=a$;
+  \item if $b>a$: $\pi=(b,b-1,\dots,a+1,\;1,2,\dots,a,\;b+1,\dots,n)$. Then $\pi_1=b>\pi_2$, the entry $1$ is at position $b-a+1$ and is followed by $2$ (as $a\ge2$).
+\end{itemize}
+The pair $(a,b)$ is recovered from $\pi$: if $\pi_2>\pi_1$ then $b$ is the position of the first descent and $a=\pi_b$; if $\pi_2<\pi_1$ then $b=\pi_1$ and $a=b+1-p$ where $p$ is the position of $1$. So the map $(a,b)\mapsto\pi$ is injective. Finally $\pi\notin L_0\cup L_1$: if $b<a$, $\pi$ has a descent so $\pi\ne\id$, and $\pi_2>\pi_1$ while every $f_c(\id)$ has $\pi_2<\pi_1$; if $b>a$, $\pi_1=b\ge3$ so $\pi\ne\id$, and $1$ is followed by $2$ in $\pi$, whereas in $f_c(\id)$ it is last or followed by $c+1\ge3$. Hence $|L_2|=(n-1)(n-2)$.
+\end{proof}
+
+For the third level I use two facts from the literature: (A) the girth of $P_n$ is $6$ for $n\ge3$~\cite{kanevsky1995,compeau2011}; (B) for $n\ge4$ every vertex lies on exactly one $6$-cycle, namely the hexagon $(f_3f_2)^3$ through it (stated in~\cite{wiki-graph}, which attributes the characterisation of small cycles to Konstantinova and Medvedev; for $n=3$, $P_3$ is itself this hexagon).
+
+\begin{unsure}
+\begin{theorem}\label{thm:L3}
+For every $n\ge3$, $|L_3|=(n-1)(n-2)^2-1$ (assuming facts~(A) and~(B)).
+\end{theorem}
+\begin{proof}
+Let $W$ be the set of reduced words $(a,b,c)$ ($b\ne a$, $c\ne b$), so $|W|=(n-1)(n-2)^2$. Each word defines a non-backtracking walk $\id,v_1,v_2,v_3$ with $v_1=f_a(\id)$, $v_2=f_b(v_1)$, $v_3=f_c(v_2)$, which is a simple path because the girth is $6>3$. Every stack of $L_3$ is the end $v_3$ of such a path.
+\emph{(i) $v_3\notin L_{\le2}$.} Otherwise a shortest path to $v_3$ of length $j\le2$ and the length-$3$ path are two distinct paths with the same ends, and their union contains a cycle of length at most $3+j\le5$, contradicting~(A).
+\emph{(ii) Collisions.} Suppose two distinct words give the same end. The union of the two simple paths of length $3$ contains a cycle of length at most $6$; by (A) it has length exactly $6$, which forces the two paths to be internally disjoint (otherwise the union would contain a shorter cycle). So the two paths are the two halves of a $6$-cycle through $\id$. By~(B) this cycle is unique: it is $\id,f_2(\id),f_3f_2(\id),\dots$, whose two halves are the words $(2,3,2)$ and $(3,2,3)$ (indeed $f_2f_3f_2=f_3f_2f_3$). Hence exactly one pair of words collides and no end is reached by three words (this would give a second $6$-cycle through $\id$). Therefore $|L_3|=|W|-1$.
+\end{proof}
+\end{unsure}
+
+\begin{remark}
+In my earlier report I could only prove $|L_3|\le(n-1)(n-2)^2-1$, from the relation $f_2f_3f_2=f_3f_2f_3$, and left the equality as an observation for $n\le10$. Theorem~\ref{thm:L3} explains it via known cycle structure. The computations give $|L_3|=1,11,35,79,149,251,391\!+\!\cdots$; at $n=11$ the program finds $809=10\cdot 9^2-1$, a new check. The case $n=3$, which I earlier wrote was ``exceptional'', is in fact covered: $|L_3|=1$.
+\end{remark}
+
+\subsection{Stacks with few breakpoints}
+
+\begin{lemma}\label{lem:b1}
+If $b(\pi)=1$ then $d(\pi)=1$. Consequently exactly $n-1$ stacks have one breakpoint, namely $L_1$.
+\end{lemma}
+\begin{proof}
+Let $i$ be the unique breakpoint. The two blocks $(\pi_1,\dots,\pi_i)$ and $(\pi_{i+1},\dots,\pi_{n+1})$ have adjacent entries differing by $1$; since entries are distinct, each block is strictly monotone and made of consecutive integers (call it a \emph{run}). The second block contains $n+1$ at its end, so it is ascending, $(m,\dots,n+1)$, and the first block is $\{1,\dots,m-1\}$. If it were ascending then $i$ would not be a breakpoint, so it is descending with $i\ge2$: $\pi=(i,i-1,\dots,1,i+1,\dots,n)=f_i(\id)$. Conversely each $f_c(\id)$ has exactly one breakpoint (between $1$ and $c+1$, or $n+1$).
+\end{proof}
+
+\begin{unsure}
+\begin{theorem}[two breakpoints]\label{thm:b2}
+For $n\ge2$, the number of stacks of $S_n$ with exactly two breakpoints is $\dfrac{(n-2)(5n-9)}{2}$.
+\end{theorem}
+\begin{proof}
+Let $b(\pi)=2$ with breakpoints at positions $i<j\le n$. The three blocks $B_1=(\pi_1..\pi_i)$, $B_2=(\pi_{i+1}..\pi_j)$, $B_3=(\pi_{j+1}..\pi_{n+1})$ are runs (as in Lemma~\ref{lem:b1}); a run of length one has a single form, a longer run is ascending ($\uparrow$) or descending ($\downarrow$). $B_3$ ends with $n+1$, so it is ascending and equals $(j+1,\dots,n+1)$. Hence $B_1\cup B_2=\{1,\dots,j\}$ and, with $s=|B_1|$, $r=|B_2|$, $s+r=j$, either $B_1$ is the low interval $\{1..s\}$ (case~L) or the high interval $\{r+1..j\}$ (case~H). A configuration is valid exactly when $i$ and $j$ are breakpoints; the pairs $(\pi_i,\pi_{i+1})$ and $(\pi_j,\pi_{j+1})$ give:
+\begin{center}\small
+\begin{tabular}{llll}
+\toprule
+case & forms $(B_1,B_2)$ & difference at $i$, at $j$ & valid iff\\
+\midrule
+L & $(\uparrow,\uparrow)$ & $1$, $1$ & never\\
+L & $(\uparrow,\downarrow)$ & $r$, $r$ & $r\ge2$\\
+L & $(\downarrow,\uparrow)$ & $s$, $1$ & never\\
+L & $(\downarrow,\downarrow)$ & $j-1$, $r$ & $s\ge2$, $r\ge2$\\
+H & $(\uparrow,\uparrow)$ & $j-1$, $s+1$ & $j\ge3$\\
+H & $(\uparrow,\downarrow)$ & $s$, $j$ & $s\ge2$, $r\ge2$\\
+H & $(\downarrow,\uparrow)$ & $r$, $s+1$ & $s\ge2$, $r\ge2$\\
+H & $(\downarrow,\downarrow)$ & $1$, $j$ & never\\
+\bottomrule
+\end{tabular}
+\end{center}
+(a descending form requires the run to have length $\ge2$). Fix $j\ge3$; there are $j-1$ pairs $(s,r)$. Counting the valid configurations: $j-2$ for $(L,\uparrow\downarrow)$, $j-3$ for $(L,\downarrow\downarrow)$, $j-1$ for $(H,\uparrow\uparrow)$, $j-3$ each for $(H,\uparrow\downarrow)$ and $(H,\downarrow\uparrow)$, i.e.\ $5j-12$ in total; for $j=2$ there are none. Distinct configurations give distinct stacks. Summing,
+\[
+\sum_{j=3}^{n}(5j-12)=\frac{5n(n+1)}{2}-15-12(n-2)=\frac{5n^2-19n+18}{2}=\frac{(n-2)(5n-9)}{2}.\qedhere
+\]
+\end{proof}
+\end{unsure}
+
+\begin{unsure}
+\begin{corollary}\label{cor:b2}
+All $(n-1)(n-2)$ stacks of $L_2$ have exactly two breakpoints. Hence among the $\frac{(n-2)(5n-9)}{2}$ stacks with $b=2$, exactly $\frac{(n-2)(3n-7)}{2}$ satisfy $d\ge3$.
+\end{corollary}
+\begin{proof}
+In the proof of Theorem~\ref{thm:L12}, a stack with $b<a$ is $(a-b+1,\dots,a,a-b,\dots,1,a+1,\dots,n)$ with breakpoints exactly after $a$ (difference $b\ge2$) and after $1$ (difference $a\ge2$); a stack with $b>a$ is $(b,\dots,a+1,1,\dots,a,b+1,\dots,n)$ with breakpoints after $a+1$ and after $a$. So $b(\pi)=2$. Since $d\ge b$ (Proposition~\ref{prop:bd}), every stack with $b=2$ has $d\ge2$, and $d=2$ iff it lies in $L_2$. Subtract: $\frac{(n-2)(5n-9)}{2}-(n-1)(n-2)=\frac{(n-2)(3n-7)}{2}$.
+\end{proof}
+\end{unsure}
+
+Computations confirm Theorem~\ref{thm:b2} and Corollary~\ref{cor:b2} for $3\le n\le 11$: $3,11,24,42,65,93,126,164,207$ stacks with $b=2$ for $n=3,\dots,11$. The maximal distance among stacks with $b=2$ is $3$ for $n=3,4$ and $4$ for $5\le n\le 9$ (observation).
+
+\subsection{Why IDA* depends on the gap, not on $n!$}
+
+Let $g(\pi)=d(\pi)-b(\pi)$ be the \emph{gap}.
+
+\begin{unsure}
+\begin{proposition}\label{prop:borne}
+Let $\pi_0$ be a stack, $b_0=b(\pi_0)$, $d=d(\pi_0)$. For a threshold $T$ with $b_0\le T\le d$ put $g_T=T-b_0\le g(\pi_0)$. The number of nodes at depth $t$ explored by IDA* with threshold $T$ is at most
+\[
+\sum_{j=0}^{\min(t,g_T)}\binom{t}{j}(n-1)^{j}\,2^{\,t-j}.
+\]
+\end{proposition}
+\begin{proof}
+Along a kept path $\pi_0,\sigma_1,\dots,\sigma_t$ let $\delta_s=b(\sigma_s)-b(\sigma_{s-1})\in\{-1,0,1\}$ (Lemma~\ref{lem:lip}). The pruning rule $t+b(\sigma_t)\le T$ reads $\sum_{s=1}^t(1+\delta_s)\le g_T$. A flip that decreases $b$ contributes $0$ and any other flip at least $1$, so at most $g_T$ flips do not decrease $b$. Choose the $j\le\min(t,g_T)$ positions of these flips ($\binom tj$ ways), each with at most $n-1$ choices; each of the $t-j$ other flips decreases $b$ and has at most $2$ choices by Lemma~\ref{lem:lip}.
+\end{proof}
+\end{unsure}
+
+The bound is of the form (polynomial of degree $g_T$ in $n$)$\times\,2^{O(d)}$ rather than $n!$, which explains why stacks with a small gap are cheap. It is, however, loose: for $n=10$ and $d=11$ it equals about $4\cdot10^3$ for $g=0$, $2\cdot10^5$ for $g=1$, and exceeds $10!$ from $g=2$ on, and it does not predict the measured constants. I checked it numerically: for all stacks of sizes $5,6,7$ and every threshold, the actual number of nodes per depth never exceeds it.
+
+The dependence on the gap is visible in the data. For $n=9$, IDA* explores on average $471$ nodes over the $5\,804$ stacks at distance $P_9$, but $3\,158$ over the $8$ stacks of maximal gap $g=4$. For the ``staircase'' stacks $(1,3,2,5,4,\dots,n,n-1)$, which have $b=(n+1)/2$, IDA* finds $d=n$ for $n=3,5,\dots,13$ (gap $(n-1)/2$) with $5,14,66,540,6\,319,96\,338$ nodes: a growth by a factor $\approx 8$--$15$ per step, against $7\,374$ nodes \emph{on average} for random stacks of size $18$.
+
+\subsection{How far is $b$ from $d$? Distribution and conjecture}
+
+Table~\ref{tab:gap} gives, for each $n$, the proportion of stacks with $d=b$, the maximal gap and how many stacks achieve it (computed by BFS, see Figure~\ref{fig:gap}).
+
+\begin{table}[ht]
+\centering\small
+\begin{tabular}{r r r r r r r r r r}
+\toprule
+$n$ & 3 & 4 & 5 & 6 & 7 & 8 & 9 & 10 & 11\\
+\midrule
+stacks with $d=b$ (\%) & 83.3 & 75.0 & 67.5 & 62.1 & 57.4 & 53.5 & 50.2 & 47.3 & 44.9\\
+maximal gap & 1 & 1 & 2 & 2 & 3 & 3 & 4 & 4 & 5\\
+stacks with maximal gap & 1 & 6 & 2 & 22 & 5 & 59 & 8 & 91 & 8\\
+\bottomrule
+\end{tabular}
+\caption{Gap $g=d-b$ over all $n!$ stacks (BFS). Level sizes are in Figure~\ref{fig:levels}.}\label{tab:gap}
+\end{table}
+
+\begin{unsure}
+\begin{conjecture}[maximal gap]\label{conj:gap}
+For $n\ge3$, $\max_\pi\,(d(\pi)-b(\pi))=\lfloor(n-1)/2\rfloor$.
+\end{conjecture}
+\end{unsure}
+
+It holds for $3\le n\le 11$, including the new value $n=11$ ($g_{\max}=5$ with $8$ stacks). For odd $n$ the lower bound is realised, up to $n=13$ by IDA*, by the staircase stack above. Its breakpoint count $b=(n+1)/2$ is immediate; what I could not prove is $d=n$, nor the upper bound on the gap.
+
+\begin{figure}[ht]
+\centering
+\includegraphics[width=0.78\textwidth]{figures/level_distribution.pdf}
+\caption{Proportion of stacks at distance $d$ from the sorted stack, for $n=5,\dots,10$ (BFS).}\label{fig:levels}
+\end{figure}
+\begin{figure}[ht]
+\centering
+\includegraphics[width=0.95\textwidth]{figures/gap.pdf}
+\caption{Left: proportion of stacks with $d=b$. Right: largest observed gap $d-b$ against $\lfloor(n-1)/2\rfloor$.}\label{fig:gap}
+\end{figure}
+
+\subsection{A conjecture that is false}
+
+A second regularity looked solid: \emph{every non-sorted stack has an optimal flip (one that lowers $d$ by $1$) that does not increase $b$.} It holds for $3\le n\le 8$, and I could not find a counterexample by hand. At $n=9$ it fails for exactly three stacks, $(1,9,7,8,5,6,3,2,4)$, $(8,9,2,1,4,3,6,7,5)$ and $(8,9,5,6,3,4,1,7,2)$, with $(b,d)=(6,8),(5,7),(6,8)$: every flip that brings them closer to $\id$ raises $b$. This is a reminder that patterns observed for small $n$ must not be extrapolated, and it calls for caution with Conjecture~\ref{conj:gap}.
+
+\subsection{The burnt variant: when $2n$ stops being the answer}
+
+For burnt pancakes my programs give the diameters in Table~\ref{tab:burnt}, in agreement with OEIS A078941~\cite{oeis-A078941}.
+
+\begin{table}[ht]
+\centering\small
+\begin{tabular}{r r r r r r r r r}
+\toprule
+$n$ & 1 & 2 & 3 & 4 & 5 & 6 & 7 & 8\\
+\midrule
+$2^nn!$ states & 2 & 8 & 48 & 384 & 3\,840 & 46\,080 & 645\,120 & 10\,321\,920\\
+diameter $P'_n$ & 1 & 4 & 6 & 8 & 10 & 12 & 14 & \textbf{15}\\
+$2n$ & 2 & 4 & 6 & 8 & 10 & 12 & 14 & 16\\
+\bottomrule
+\end{tabular}
+\caption{Diameters of the burnt pancake graph computed by BFS (the literature continues $17,18,19,21$ for $n=9,\dots,12$).}\label{tab:burnt}
+\end{table}
+
+For $2\le n\le7$ the diameter is exactly $2n$, and I had noted in the previous report that I did not dare to extrapolate; the value $P'_8=15<16$ confirms that the caution was justified.
+
+\begin{unsure}
+Level sizes also behave differently from the unburnt case. The burnt pancake graph $BP_n$ is $n$-regular and has girth $8$~\cite{compeau2011}. Two distinct non-backtracking walks of length at most $3$ from the identity with the same end would produce a cycle of length at most $6$, so:
+
+\begin{proposition}\label{prop:burnt}
+For $n\ge2$ and $1\le k\le3$, the $k$-th level of $BP_n$ has $n(n-1)^{k-1}$ vertices (assuming the girth $8$).
+\end{proposition}
+This agrees with the computed levels ($1,n,n(n-1),n(n-1)^2$; e.g.\ $1,8,56,392$ for $n=8$). The first deviation is at level $4$, where the relation $(f_1f_2)^4=\id$ creates collisions. The computations give, for $2\le n\le8$,
+\[
+|L_4|=n(n-1)^3-\tfrac12\,n(n-1)^2 ,
+\]
+e.g.\ $2548$ for $n=8$ (observation; not proved: it would require counting the $8$-cycles through the identity).
+\end{unsure}
+
+\subsection{Extensions}
+\begin{itemize}
+  \item \textbf{Finer heuristics.} The gap table shows that $b$ is a weak heuristic on hard stacks, where IDA* is expensive. An admissible heuristic based on pattern databases, or on counting breakpoints of several types, could reduce the number of nodes where it matters.
+  \item \textbf{Larger $n$.} With one byte per state and a level-by-level scan, $n=12$ ($479$ million states) is within reach of a machine with a few gigabytes; this would test Conjecture~\ref{conj:gap} (predicting $g_{\max}=5$) and the formulas for the levels once more.
+  \item \textbf{Proofs.} Natural targets are the upper bound in Conjecture~\ref{conj:gap}, the distance $d=n$ of the staircase stack, and the formula for $|L_4|$ in the burnt graph, via the characterisation of small cycles~\cite{compeau2011}.
+\end{itemize}
+
+\section{Conclusion}\label{sec:conclusion}
+
+Starting from a graph-search viewpoint, I implemented BFS and IDA* for pancake sorting, reproduced the known pancake numbers up to $n=11$ and burnt pancake numbers up to $n=8$, and used the data to find and prove exact statements: the sizes of the levels $L_1,L_2,L_3$ of the pancake graph, the number $(n-2)(5n-9)/2$ of stacks with two breakpoints, and a node bound for IDA* in terms of the gap between distance and breakpoints. The proof of $|L_3|$ relies on two cited facts about cycles of $P_n$. Open points remain: the maximal-gap conjecture, the exact distance of the staircase stacks, and the formula for $|L_4|$ in the burnt graph. The negative results are as instructive as the positive ones: a conjecture refuted at $n=9$, and the burnt diameter that leaves the pattern $2n$ at $n=8$, show how risky it is to extrapolate from small cases.
+
+\bibliographystyle{alpha}
+\bibliography{refs}
+
+\appendix
+\selectlanguage{french}
+\section{Journal de recherche}
+
+\paragraph{Déroulement.} \emph{(Les dates précises et les détails sont à compléter par l'autrice.)}
+Le DM1 est resté vide. Le DM3 a posé le problème et l'état de l'art (BFS, borne $2n-3$, breakpoints). Au DM5, j'ai testé expérimentalement la question « deux piles avec le même nombre de breakpoints demandent-elles le même nombre de retournements ? » (réponse : non, dès $n=3$ avec $(3,1,2)$ et $(1,3,2)$). Le DM6 a étendu le BFS jusqu'à $n=10$, ajouté IDA*, un algorithme glouton et les crêpes brûlées. Le DM7 a fourni les premières preuves ($|L_1|$, $|L_2|$, majoration de $|L_3|$, lemme $b=1$) et la borne sur les n\oe uds d'IDA*. Pour ce mémoire, j'ai ajouté le BFS en C ($n=11$ et crêpes brûlées $n=8$) et les preuves du théorème sur $|L_3|$ et du nombre de piles à deux breakpoints.
+
+\paragraph{Pistes qui n'ont pas abouti.}
+\begin{itemize}
+  \item \textbf{Le glouton sur les breakpoints} bouclait sur 225\,579 piles de taille 9 ; la version corrigée (interdire de rejouer le dernier retournement) ne boucle plus mais sa terminaison n'est pas prouvée, et son rapport d'approximation se dégrade avec $n$ (3,0 pour $n=9$).
+  \item \textbf{Une conjecture réfutée} : « toute pile non triée a un retournement optimal qui ne fait pas monter $b$ » est vraie pour $n\le 8$ mais fausse pour $n=9$ (trois contre-exemples).
+  \item \textbf{La borne sur IDA*} est trop large pour être prédictive : pour $n=10$ elle dépasse $10!$ dès que l'écart vaut 2.
+  \item \textbf{L'égalité $|L_3|=(n-1)(n-2)^2-1$} : je n'ai pas réussi à la démontrer à la main (classification de tous les mots réduits de longueur 3) ; elle découle finalement de la girth 6 et de l'unicité de l'hexagone par sommet.
+  \item \textbf{La conjecture sur l'écart maximal} : je n'ai pas prouvé que la pile « escalier » est à distance exactement $n$, ni la majoration $\lfloor (n-1)/2\rfloor$.
+  \item \textbf{Le temps du BFS} croît plus vite que la prédiction $O(n^2\,n!)$ (facteurs $\approx 18$ et $17$ contre $\approx 11$ et $12$) ; je suppose un effet de cache sans l'avoir mesuré.
+\end{itemize}
+
+\paragraph{Utilisation de l'IA.} J'ai utilisé un assistant d'IA (Claude) pour relire les preuves, rédiger le LaTeX, écrire des programmes de vérification (Python et C) et chercher des références. Les formules démontrées ont été vérifiées par calcul exhaustif pour $n$ petit ; les valeurs de la littérature citées ont été recoupées avec l'OEIS et Wikipédia. Archive des échanges : \textbf{[À COMPLÉTER : lien vers la conversation, ou copie des prompts et réponses ci-dessous]}.
+
+\end{document}
